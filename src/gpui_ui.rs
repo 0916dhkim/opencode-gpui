@@ -20,7 +20,6 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable, TITLE_BAR_HEIGHT, TitleBar};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use gpui_kit::{Animation, Transformation, percentage};
 use opencode_gpui::{
     api::{
         ApiConfig, ApiHandle, Command, InboxRequest, MessageLoadError, ModelLoadError,
@@ -437,9 +436,8 @@ fn tab_indicator(busy: bool, unread: bool, has_jobs: bool) -> (bool, TabAttentio
 }
 
 /// Foreground work and background jobs both rotate, regardless of attention color.
-fn status_gear(color: Rgba, id: String) -> AnyElement {
+fn status_gear(color: Rgba) -> AnyElement {
     AnimatedIcon {
-        id,
         props: AnimatedIconProps {
             spinner: false,
             size: px(14.),
@@ -449,6 +447,10 @@ fn status_gear(color: Rgba, id: String) -> AnyElement {
     .into_any_element()
 }
 
+fn animated_icon_transformation() -> TimedTransformation {
+    TimedTransformation::rotation(Duration::from_secs(1), Transformation::default())
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct AnimatedIconProps {
     spinner: bool,
@@ -456,52 +458,32 @@ struct AnimatedIconProps {
     color: Option<Rgba>,
 }
 
-/// The element is just a declarative handle. The persistent view, not Client
-/// or its containing pane, owns the animation's next-frame notifications.
+/// Decorative spinning SVG animated directly on GPUI's rendered scene via
+/// `TimedTransformation` so rotation advances at full display FPS without
+/// dirtying views, running layout, or rebuilding/replaying the scene.
 #[derive(IntoElement)]
 struct AnimatedIcon {
-    id: String,
-    props: AnimatedIconProps,
-}
-
-struct AnimatedIconView {
     props: AnimatedIconProps,
 }
 
 impl RenderOnce for AnimatedIcon {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let props = self.props;
-        let view = window.use_keyed_state(
-            SharedString::from(format!("animated-icon/{}", self.id)),
-            cx,
-            |_, _| AnimatedIconView { props },
-        );
-        view.update(cx, |view, cx| {
-            if view.props != props {
-                view.props = props;
-                cx.notify();
-            }
-        });
-        view
-    }
-}
-
-impl Render for AnimatedIconView {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
         let data: &'static [u8] = if self.props.spinner {
             include_bytes!("icons/spinner.svg")
         } else {
             include_bytes!("icons/settings.svg")
         };
-        Icon::default()
+        let color = self
+            .props
+            .color
+            .map(Hsla::from)
+            .unwrap_or_else(|| window.text_style().color);
+        svg()
+            .flex_shrink_0()
+            .size(self.props.size)
+            .text_color(color)
             .data(data)
-            .with_size(self.props.size)
-            .when_some(self.props.color, |icon, color| icon.text_color(color))
-            .with_animation(
-                "rotation",
-                Animation::new(Duration::from_secs(1)).repeat(),
-                |icon, phase| icon.transform(Transformation::rotate(percentage(phase))),
-            )
+            .with_timed_transformation(animated_icon_transformation())
     }
 }
 
@@ -6719,7 +6701,7 @@ impl Client {
                 .child((index + 1).to_string())
                 .into_any_element()
         } else if gear {
-            status_gear(rgb(dot_color), format!("tab-gear-{}", session.id))
+            status_gear(rgb(dot_color))
         } else {
             div()
                 .w(self.scaled(9.))
@@ -6952,7 +6934,7 @@ impl Client {
             TabAttention::Read => self.tone(0x7c8682, 0x68736f),
         };
         let status: AnyElement = if gear {
-            status_gear(dot_color, format!("header-gear-{}", self.active))
+            status_gear(dot_color)
         } else {
             div()
                 .w(self.scaled(9.))
@@ -7043,7 +7025,6 @@ impl Client {
         };
         let glyph = if pending {
             AnimatedIcon {
-                id: format!("background-pending-{}", self.active),
                 props: AnimatedIconProps {
                     spinner: true,
                     size: self.scaled(20.),
@@ -7980,10 +7961,7 @@ impl Client {
                         .w(px(14.))
                         .h(px(14.))
                         .flex_shrink_0()
-                        .child(status_gear(
-                            self.tone(0xa46910, 0xe5b567),
-                            format!("transcript-status-gear-{}", self.active),
-                        )),
+                        .child(status_gear(self.tone(0xa46910, 0xe5b567))),
                 )
             })
             .child(
@@ -8153,7 +8131,7 @@ impl Client {
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+            .on_scroll(cx.listener(|this, _, _, cx| {
                 this.follow_bottom = false;
                 cx.notify();
             }))
@@ -10781,7 +10759,7 @@ impl Render for Client {
                     |_, _, _| (),
                     move |_, (), window, _| {
                         latency::global().paint();
-                        window.on_mouse_event::<ScrollWheelEvent>(|_, phase, _, cx| {
+                        window.on_mouse_event::<ScrollEvent>(|_, phase, _, cx| {
                             if phase.capture() {
                                 trace_input(TraceAction::Scroll, cx);
                             }
@@ -10875,7 +10853,7 @@ impl Render for Client {
                     state.pointer = event.position;
                 }
             }))
-            .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+            .on_scroll(cx.listener(|this, _, _, cx| {
                 if this.autoscroll.take().is_some() {
                     cx.notify();
                 }
@@ -11569,6 +11547,15 @@ mod tests {
                 ..gear
             }
         );
+        let timed = super::animated_icon_transformation();
+        assert_eq!(
+            timed,
+            gpui_kit::TimedTransformation::rotation(
+                std::time::Duration::from_secs(1),
+                gpui_kit::Transformation::default(),
+            )
+        );
+        assert_ne!(timed, timed.with_max_fps(60.));
     }
 
     #[test]

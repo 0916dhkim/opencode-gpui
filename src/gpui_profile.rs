@@ -27,13 +27,6 @@ impl Drop for Layout {
     }
 }
 
-impl IntoElement for RootProfile {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for RootProfile {
     type RequestLayoutState = Layout;
     type PrepaintState = ();
